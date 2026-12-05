@@ -127,7 +127,21 @@ function githubTokenError(operation) {
   );
 }
 
+// Each append is a read-modify-write keyed on the file SHA. If another click
+// lands in between, GitHub rejects the PUT with 409; re-read and try again.
+const MAX_APPEND_ATTEMPTS = 3;
+
 async function appendToGitHub(entry, env) {
+  for (let attempt = 1; attempt <= MAX_APPEND_ATTEMPTS; attempt++) {
+    if (await tryAppendToGitHub(entry, env)) return;
+    console.warn(`GitHub PUT conflict (attempt ${attempt}/${MAX_APPEND_ATTEMPTS}), retrying`);
+    await new Promise((r) => setTimeout(r, 200 * attempt + Math.random() * 200));
+  }
+  throw new Error(`GitHub PUT failed: 409 conflict after ${MAX_APPEND_ATTEMPTS} attempts`);
+}
+
+// Returns true on success, false on a 409 SHA conflict; throws on other errors.
+async function tryAppendToGitHub(entry, env) {
   const repo = env.GITHUB_REPO;
   const branch = env.GITHUB_BRANCH || "main";
   const path = "feedback/history.jsonl";
@@ -182,8 +196,11 @@ async function appendToGitHub(entry, env) {
 
   if (putResp.status === 401) {
     throw githubTokenError("PUT");
+  } else if (putResp.status === 409) {
+    return false;
   } else if (!putResp.ok) {
     const err = await putResp.text();
     throw new Error(`GitHub PUT failed: ${putResp.status} ${err}`);
   }
+  return true;
 }
